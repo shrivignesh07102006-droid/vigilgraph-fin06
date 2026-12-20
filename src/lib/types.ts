@@ -25,6 +25,8 @@ export interface AccountNode {
   groundTruthPattern: GroundTruthPattern;
   accountAgeDays: number;
   avgBalance: number;
+  deviceHash?: string;
+  ipSubnet?: string;
 }
 
 export type TransactionChannel =
@@ -65,12 +67,26 @@ export interface NodeGraphMetrics {
 
 export interface NodeRiskResult {
   accountId: string;
-  riskScore: number; // 0-100
+  riskScore: number; // 0-100 (final propagatedRiskScore)
+  intrinsicScore: number;
+  neighborContagionScore: number;
+  propagatedRiskScore: number;
+  dampenerOffset: number;
+  betweennessCentrality: number;
+  sharedDevicePeers: number;
   riskLevel: RiskLevel;
   isFlagged: boolean;
   naiveVolumeFlagged: boolean;
   reasonCodes: ReasonCode[];
   metrics: NodeGraphMetrics;
+}
+
+export interface LiveTransferEvaluation {
+  verdict: 'BLOCK' | 'STEP_UP_REVIEW' | 'APPROVE';
+  riskScore: number;
+  latencyMs: number;
+  triggeredSignals: string[];
+  narrative: string;
 }
 
 export interface DetectedCluster {

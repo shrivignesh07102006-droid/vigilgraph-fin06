@@ -4,6 +4,7 @@ import {
   BankId,
   DetectedCluster,
   EvaluationMetrics,
+  LiveTransferEvaluation,
   NodeGraphMetrics,
   NodeRiskResult,
   ReasonCode,
@@ -71,6 +72,79 @@ function detectCycleNodes(
   }
 
   return inCycle;
+}
+
+/**
+ * Lightweight Brandes-style unweighted betweenness centrality (normalized 0..1).
+ */
+function computeBetweennessCentrality(
+  nodeIds: string[],
+  edges: TransactionEdge[]
+): Map<string, number> {
+  const adj = new Map<string, string[]>();
+  for (const id of nodeIds) adj.set(id, []);
+  for (const e of edges) {
+    if (e.source !== e.target) {
+      adj.get(e.source)?.push(e.target);
+    }
+  }
+
+  const cb = new Map<string, number>();
+  for (const id of nodeIds) cb.set(id, 0);
+
+  for (const s of nodeIds) {
+    const stack: string[] = [];
+    const pred = new Map<string, string[]>();
+    const sigma = new Map<string, number>();
+    const dist = new Map<string, number>();
+
+    for (const v of nodeIds) {
+      pred.set(v, []);
+      sigma.set(v, 0);
+      dist.set(v, -1);
+    }
+    sigma.set(s, 1);
+    dist.set(s, 0);
+
+    const queue: string[] = [s];
+    while (queue.length > 0) {
+      const v = queue.shift()!;
+      stack.push(v);
+      const dV = dist.get(v)!;
+      for (const w of adj.get(v) ?? []) {
+        if (dist.get(w)! < 0) {
+          queue.push(w);
+          dist.set(w, dV + 1);
+        }
+        if (dist.get(w) === dV + 1) {
+          sigma.set(w, sigma.get(w)! + sigma.get(v)!);
+          pred.get(w)!.push(v);
+        }
+      }
+    }
+
+    const delta = new Map<string, number>();
+    for (const v of nodeIds) delta.set(v, 0);
+
+    while (stack.length > 0) {
+      const w = stack.pop()!;
+      const sigW = sigma.get(w) || 1;
+      for (const v of pred.get(w) ?? []) {
+        const contrib = (sigma.get(v)! / sigW) * (1 + delta.get(w)!);
+        delta.set(v, delta.get(v)! + contrib);
+      }
+      if (w !== s) {
+        cb.set(w, cb.get(w)! + delta.get(w)!);
+      }
+    }
+  }
+
+  const n = nodeIds.length;
+  const norm = n > 2 ? (n - 1) * (n - 2) : 1;
+  for (const [id, val] of cb.entries()) {
+    cb.set(id, Math.round((val / norm) * 1000) / 1000);
+  }
+  return cb;
 }
 
 /**
@@ -402,12 +476,57 @@ export function analyzeTransactionNetwork(
     reasonMap.set(node.id, reasons);
   }
 
-  // Pass 2: 1-hop structural motif association for smurfing & layering endpoints
+  // Shared Device / IP Entity Resolution
+  const deviceGroups = new Map<string, AccountNode[]>();
   for (const node of nodes) {
-    if (node.accountAgeDays >= 45) continue;
+    if (node.deviceHash) {
+      const list = deviceGroups.get(node.deviceHash) ?? [];
+      list.push(node);
+      deviceGroups.set(node.deviceHash, list);
+    }
+  }
+
+  const sharedDevicePeersMap = new Map<string, string[]>();
+  for (const node of nodes) {
+    if (!node.deviceHash) {
+      sharedDevicePeersMap.set(node.id, []);
+      continue;
+    }
+    const group = deviceGroups.get(node.deviceHash) ?? [];
+    const peers = group.filter((n) => n.id !== node.id).map((n) => n.id);
+    sharedDevicePeersMap.set(node.id, peers);
+  }
+
+  const betweennessMap = computeBetweennessCentrality(
+    nodes.map((n) => n.id),
+    edges
+  );
+
+  // Pass 2: 1-hop structural motif association + shared device entity signal
+  for (const node of nodes) {
     const reasons = reasonMap.get(node.id) ?? [];
     const inEdges = inEdgesMap.get(node.id) ?? [];
     const outEdges = outEdgesMap.get(node.id) ?? [];
+    const peers = sharedDevicePeersMap.get(node.id) ?? [];
+
+    if (peers.length >= 1 && node.deviceHash) {
+      const group = deviceGroups.get(node.deviceHash) ?? [];
+      const distinctBanks = new Set(group.map((n) => n.bank)).size;
+      const hasInstant =
+        inEdges.some((e) => e.channel === 'INSTANT_TRANSFER') ||
+        outEdges.some((e) => e.channel === 'INSTANT_TRANSFER');
+      if (distinctBanks >= 2 && hasInstant) {
+        reasons.push({
+          code: 'SHARED_DEVICE_ENTITY',
+          label: 'Shared Burner Device Footprint',
+          impact: 20,
+          type: 'risk',
+          explanation: `Device fingerprint ${node.deviceHash} shared across ${group.length} accounts spanning ${distinctBanks} banks.`,
+        });
+      }
+    }
+
+    if (node.accountAgeDays >= 45) continue;
 
     const linkedToSmurfHub =
       outEdges.some(
@@ -462,6 +581,69 @@ export function analyzeTransactionNetwork(
     }
   }
 
+  // Pass 3: Compute intrinsic scores & run 2-hop GNN-style neighborhood risk propagation
+  const intrinsicMap = new Map<string, number>();
+  const dampenerOffsetMap = new Map<string, number>();
+  const txNeighborsMap = new Map<string, Set<string>>();
+
+  for (const node of nodes) {
+    const reasons = reasonMap.get(node.id) ?? [];
+    const dampenerSum = reasons
+      .filter((r) => r.type === 'dampener')
+      .reduce((acc, r) => acc + Math.abs(r.impact), 0);
+    const rawScore = reasons.reduce((acc, r) => acc + r.impact, 0);
+    intrinsicMap.set(node.id, clamp(Math.round(rawScore), 0, 100));
+    dampenerOffsetMap.set(node.id, dampenerSum);
+
+    const neighbors = new Set<string>();
+    for (const e of inEdgesMap.get(node.id) ?? []) {
+      if (e.source !== node.id) neighbors.add(e.source);
+    }
+    for (const e of outEdgesMap.get(node.id) ?? []) {
+      if (e.target !== node.id) neighbors.add(e.target);
+    }
+    txNeighborsMap.set(node.id, neighbors);
+  }
+
+  let currentScores = new Map<string, number>(intrinsicMap);
+  for (let hop = 0; hop < 2; hop++) {
+    const nextScores = new Map<string, number>();
+    for (const node of nodes) {
+      const intrinsic = intrinsicMap.get(node.id) ?? 0;
+      const dampenerOffset = dampenerOffsetMap.get(node.id) ?? 0;
+      const txNeighbors = Array.from(txNeighborsMap.get(node.id) ?? []);
+      const devPeers = sharedDevicePeersMap.get(node.id) ?? [];
+
+      // Mature legitimate merchant/payroll hubs are protected from neighbor contagion
+      if (dampenerOffset >= 35) {
+        nextScores.set(node.id, intrinsic);
+        continue;
+      }
+
+      const txAvg =
+        txNeighbors.length > 0
+          ? txNeighbors.reduce(
+              (s, nid) => s + (currentScores.get(nid) ?? 0),
+              0
+            ) / txNeighbors.length
+          : 0;
+
+      const devMax =
+        devPeers.length > 0
+          ? Math.max(...devPeers.map((pid) => currentScores.get(pid) ?? 0))
+          : 0;
+
+      const attenuation =
+        intrinsic === 0 && devPeers.length === 0 ? 0.12 : 0.35;
+      const contagion = attenuation * (0.55 * txAvg + 0.45 * devMax);
+      nextScores.set(
+        node.id,
+        clamp(Math.round(Math.max(intrinsic, intrinsic + contagion * 0.45)), 0, 100)
+      );
+    }
+    currentScores = nextScores;
+  }
+
   // Finalize NodeRiskResult and Naive Baseline flags
   const riskResults: Record<string, NodeRiskResult> = {};
   const vigilFlags = new Map<string, boolean>();
@@ -469,9 +651,28 @@ export function analyzeTransactionNetwork(
 
   for (const node of nodes) {
     const metrics = metricsMap.get(node.id)!;
-    const reasonCodes = reasonMap.get(node.id) ?? [];
-    const rawScore = reasonCodes.reduce((acc, r) => acc + r.impact, 0);
-    const riskScore = clamp(Math.round(rawScore), 0, 100);
+    const reasonCodes = [...(reasonMap.get(node.id) ?? [])];
+    const intrinsicScore = intrinsicMap.get(node.id) ?? 0;
+    const propagatedRiskScore = currentScores.get(node.id) ?? intrinsicScore;
+    const neighborContagionScore = Math.max(
+      0,
+      propagatedRiskScore - intrinsicScore
+    );
+    const dampenerOffset = dampenerOffsetMap.get(node.id) ?? 0;
+    const sharedDevicePeers = (sharedDevicePeersMap.get(node.id) ?? []).length;
+    const betweennessCentrality = betweennessMap.get(node.id) ?? 0;
+
+    if (neighborContagionScore >= 8) {
+      reasonCodes.push({
+        code: 'GNN_NEIGHBOR_PROPAGATION',
+        label: '2-Hop GNN Risk Contagion',
+        impact: neighborContagionScore,
+        type: 'risk',
+        explanation: `2-hop graph message passing elevated risk by +${neighborContagionScore} from adjacent mule/device neighbors.`,
+      });
+    }
+
+    const riskScore = propagatedRiskScore;
     const riskLevel = getRiskLevel(riskScore);
     const isFlagged = riskScore >= riskThreshold;
 
@@ -482,6 +683,12 @@ export function analyzeTransactionNetwork(
     riskResults[node.id] = {
       accountId: node.id,
       riskScore,
+      intrinsicScore,
+      neighborContagionScore,
+      propagatedRiskScore,
+      dampenerOffset,
+      betweennessCentrality,
+      sharedDevicePeers,
       riskLevel,
       isFlagged,
       naiveVolumeFlagged,
@@ -616,4 +823,119 @@ export function computeThresholdCurve(
       falsePositiveRate: m.falsePositiveRate,
     };
   });
+}
+
+export interface LiveTransferRequest {
+  sourceId: string;
+  targetId: string;
+  amount: number;
+  deviceHash?: string;
+}
+
+/**
+ * Live Pre-Settlement API Evaluator: scores a hypothetical transfer against the
+ * current cross-bank graph in milliseconds and returns BLOCK / STEP_UP_REVIEW / APPROVE.
+ */
+export function evaluateLiveTransfer(
+  nodes: AccountNode[],
+  edges: TransactionEdge[],
+  req: LiveTransferRequest
+): LiveTransferEvaluation {
+  const t0 = performance.now();
+  const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+  const maxMins =
+    edges.length > 0 ? Math.max(...edges.map((e) => e.minutesFromStart)) : 0;
+
+  const nextNodes = nodes.map((n) => {
+    if (req.deviceHash && (n.id === req.sourceId || n.id === req.targetId)) {
+      return { ...n, deviceHash: req.deviceHash };
+    }
+    return n;
+  });
+
+  if (!nodeMap.has(req.sourceId)) {
+    nextNodes.push({
+      id: req.sourceId,
+      label: req.sourceId,
+      bank: 'ApexBank',
+      role: 'normal',
+      isGroundTruthMule: false,
+      groundTruthPattern: 'none',
+      accountAgeDays: 14,
+      avgBalance: 450,
+      deviceHash: req.deviceHash,
+    });
+  }
+  if (!nodeMap.has(req.targetId)) {
+    nextNodes.push({
+      id: req.targetId,
+      label: req.targetId,
+      bank: 'MeridianPay',
+      role: 'normal',
+      isGroundTruthMule: false,
+      groundTruthPattern: 'none',
+      accountAgeDays: 12,
+      avgBalance: 300,
+      deviceHash: req.deviceHash,
+    });
+  }
+
+  const targetNode = nodeMap.get(req.targetId);
+  const channel =
+    targetNode?.role === 'merchant_hub' && req.amount <= 500
+      ? 'MERCHANT_PAY'
+      : 'INSTANT_TRANSFER';
+
+  const probeEdge: TransactionEdge = {
+    id: 'live-probe-tx',
+    source: req.sourceId,
+    target: req.targetId,
+    amount: req.amount,
+    minutesFromStart: maxMins + 2,
+    timestamp: '2026-12-20T14:00:00.000Z',
+    channel,
+  };
+
+  const snap = analyzeTransactionNetwork(nextNodes, [...edges, probeEdge], 60);
+  const srcRisk = snap.riskResults[req.sourceId];
+  const dstRisk = snap.riskResults[req.targetId];
+
+  // For retail payments into a verified merchant hub, evaluate the merchant target's risk
+  // unless the sender itself is already flagged as a mule.
+  const effectiveScore =
+    channel === 'MERCHANT_PAY' && !srcRisk?.isFlagged
+      ? dstRisk?.riskScore ?? 0
+      : Math.max(srcRisk?.riskScore ?? 0, dstRisk?.riskScore ?? 0);
+
+  const signals = Array.from(
+    new Set([
+      ...(srcRisk?.reasonCodes ?? [])
+        .filter((r) => r.type === 'risk')
+        .map((r) => r.code),
+      ...(dstRisk?.reasonCodes ?? [])
+        .filter((r) => r.type === 'risk')
+        .map((r) => r.code),
+    ])
+  );
+
+  let verdict: LiveTransferEvaluation['verdict'] = 'APPROVE';
+  let narrative = `Transfer of $${req.amount.toLocaleString()} from ${req.sourceId} to ${req.targetId} cleared pre-settlement checks with low graph risk (${effectiveScore}/100).`;
+
+  if (effectiveScore >= 70) {
+    verdict = 'BLOCK';
+    narrative = `PRE-SETTLEMENT BLOCK: High-risk mule topology detected (${effectiveScore}/100). Triggered signals: ${signals.join(', ') || 'HIGH_RISK_GRAPH'}.`;
+  } else if (effectiveScore >= 40) {
+    verdict = 'STEP_UP_REVIEW';
+    narrative = `STEP-UP REVIEW REQUIRED: Elevated cross-bank risk (${effectiveScore}/100). Hold settlement pending device/KYC verification.`;
+  }
+
+  const latencyMs = Math.max(0.1, Math.round((performance.now() - t0) * 10) / 10);
+
+  return {
+    verdict,
+    riskScore: effectiveScore,
+    latencyMs,
+    triggeredSignals: signals,
+    narrative,
+  };
 }

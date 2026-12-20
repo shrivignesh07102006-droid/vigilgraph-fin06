@@ -99,6 +99,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'smurfing_ring',
       accountAgeDays: randInt(rng, 4, 22),
       avgBalance: roundMoney(randRange(rng, 120, 480)),
+      deviceHash: i <= 3 ? 'DEV-9F2A' : 'DEV-7C4E',
+      ipSubnet: i <= 3 ? '10.42.8.x' : '10.42.19.x',
     });
   }
 
@@ -111,6 +113,8 @@ export function generateSyntheticNetwork(
     groundTruthPattern: 'smurfing_ring',
     accountAgeDays: 11,
     avgBalance: 310.5,
+    deviceHash: 'DEV-7C4E',
+    ipSubnet: '10.42.19.x',
   };
 
   const smurfCashouts: AccountNode[] = [
@@ -123,6 +127,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'smurfing_ring',
       accountAgeDays: 9,
       avgBalance: 195.0,
+      deviceHash: 'DEV-9F2A',
+      ipSubnet: '10.42.8.x',
     },
     {
       id: 'smurf-cashout-2',
@@ -133,6 +139,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'smurfing_ring',
       accountAgeDays: 14,
       avgBalance: 240.0,
+      deviceHash: 'DEV-7C4E',
+      ipSubnet: '10.42.19.x',
     },
   ];
 
@@ -171,7 +179,7 @@ export function generateSyntheticNetwork(
     { id: 'layer-hop-5', label: 'Layer Exit #AP-75', bank: 'ApexBank', age: 15 },
   ];
 
-  layerChainSpecs.forEach((spec) => {
+  layerChainSpecs.forEach((spec, idx) => {
     nodes.push({
       id: spec.id,
       label: spec.label,
@@ -181,6 +189,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'rapid_layering',
       accountAgeDays: spec.age,
       avgBalance: roundMoney(randRange(rng, 150, 600)),
+      deviceHash: idx < 3 ? 'DEV-4B8D' : 'DEV-2E11',
+      ipSubnet: idx < 3 ? '10.77.3.x' : '10.77.9.x',
     });
   });
 
@@ -212,7 +222,7 @@ export function generateSyntheticNetwork(
     { id: 'cycle-node-4', label: 'Cycle Node #AP-84', bank: 'ApexBank', age: 14 },
   ];
 
-  cycleSpecs.forEach((spec) => {
+  cycleSpecs.forEach((spec, idx) => {
     nodes.push({
       id: spec.id,
       label: spec.label,
@@ -222,6 +232,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'circular_cycle',
       accountAgeDays: spec.age,
       avgBalance: roundMoney(randRange(rng, 300, 900)),
+      deviceHash: idx % 2 === 0 ? 'DEV-8A3C' : `DEV-CYC-${idx}`,
+      ipSubnet: idx % 2 === 0 ? '10.91.4.x' : `10.91.${10 + idx}.x`,
     });
   });
 
@@ -256,6 +268,8 @@ export function generateSyntheticNetwork(
     groundTruthPattern: 'legit_merchant',
     accountAgeDays: 412,
     avgBalance: 48500,
+    deviceHash: 'DEV-MTRX-01',
+    ipSubnet: '172.16.10.x',
   };
   const metroMartTreasury: AccountNode = {
     id: 'merchant-metromart-settlement',
@@ -266,6 +280,8 @@ export function generateSyntheticNetwork(
     groundTruthPattern: 'legit_merchant',
     accountAgeDays: 890,
     avgBalance: 320000,
+    deviceHash: 'DEV-MTRX-02',
+    ipSubnet: '172.16.11.x',
   };
   nodes.push(metroMartHub, metroMartTreasury);
 
@@ -282,6 +298,8 @@ export function generateSyntheticNetwork(
     groundTruthPattern: 'legit_payroll',
     accountAgeDays: 1240,
     avgBalance: 950000,
+    deviceHash: 'DEV-TECH-01',
+    ipSubnet: '172.20.1.x',
   };
   const techCorePayrollHub: AccountNode = {
     id: 'payroll-techcore',
@@ -292,6 +310,8 @@ export function generateSyntheticNetwork(
     groundTruthPattern: 'legit_payroll',
     accountAgeDays: 685,
     avgBalance: 125000,
+    deviceHash: 'DEV-TECH-02',
+    ipSubnet: '172.20.2.x',
   };
   nodes.push(techCoreTreasury, techCorePayrollHub);
 
@@ -306,6 +326,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'legit_payroll',
       accountAgeDays: randInt(rng, 220, 900),
       avgBalance: roundMoney(randRange(rng, 2400, 9500)),
+      deviceHash: `DEV-EMP-${String(i).padStart(2, '0')}`,
+      ipSubnet: `192.168.${10 + i}.x`,
     });
   }
   nodes.push(...employeeNodes);
@@ -352,6 +374,8 @@ export function generateSyntheticNetwork(
       groundTruthPattern: 'none',
       accountAgeDays: randInt(rng, 180, 1100),
       avgBalance: roundMoney(randRange(rng, 1100, 8500)),
+      deviceHash: `DEV-USR-${String(i).padStart(2, '0')}`,
+      ipSubnet: `192.168.${50 + i}.x`,
     });
   }
   nodes.push(...normalUsers);
@@ -443,6 +467,8 @@ export function appendMuleRing(
       groundTruthPattern: 'smurfing_ring',
       accountAgeDays: randInt(rng, 3, 18),
       avgBalance: roundMoney(randRange(rng, 100, 350)),
+      deviceHash: `DEV-DYN-${ringNum}`,
+      ipSubnet: `10.88.${ringNum}.x`,
     });
   }
 
@@ -455,6 +481,8 @@ export function appendMuleRing(
     groundTruthPattern: 'smurfing_ring',
     accountAgeDays: randInt(rng, 5, 15),
     avgBalance: 220,
+    deviceHash: `DEV-DYN-${ringNum}`,
+    ipSubnet: `10.88.${ringNum}.x`,
   };
 
   const cashout: AccountNode = {
@@ -466,6 +494,8 @@ export function appendMuleRing(
     groundTruthPattern: 'smurfing_ring',
     accountAgeDays: randInt(rng, 6, 16),
     avgBalance: 180,
+    deviceHash: `DEV-DYN-${ringNum}`,
+    ipSubnet: `10.88.${ringNum}.x`,
   };
 
   newNodes.push(agg, cashout);
